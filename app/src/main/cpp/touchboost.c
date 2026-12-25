@@ -37,6 +37,7 @@ typedef struct {
     int gotX, gotY;
     int downX, downY;
     int scale;
+    int fresh;              /* touched down in the current packet */
 } Slot;
 
 static int g_pfd = -1;   /* physical touchscreen */
@@ -47,6 +48,10 @@ static int g_minX, g_maxX, g_minY, g_maxY;
 static atomic_int g_scale = 1000;
 static atomic_int g_stop = 0;
 static Slot g_s[MAXSLOT];
+/* Last raw position per slot. The kernel omits a coordinate that did not change
+ * since the previous touch in that slot, so it has to be remembered. */
+static int g_lastX[MAXSLOT], g_lastY[MAXSLOT];
+static int g_haveX[MAXSLOT], g_haveY[MAXSLOT];
 
 static int testbit(const unsigned char *a, int bit) {
     return (a[bit >> 3] >> (bit & 7)) & 1;
@@ -181,6 +186,8 @@ Java_com_touchboost_app_Native_setup(JNIEnv *env, jclass cls, jstring jpath, jin
     atomic_store(&g_scale, scale);
     atomic_store(&g_stop, 0);
     memset(g_s, 0, sizeof g_s);
+    memset(g_haveX, 0, sizeof g_haveX);
+    memset(g_haveY, 0, sizeof g_haveY);
 
     g_pfd = open(path, O_RDONLY | O_CLOEXEC);
     if (g_pfd < 0) {
@@ -290,6 +297,42 @@ static int xf(int down, int cur, int scale, int mn, int mx) {
     return (int) v;
 }
 
+static void put(struct input_event *ob, int *on, int code, int value) {
+    if (*on >= OUTCAP - 1) return;
+    struct input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = EV_ABS;
+    e.code = (unsigned short) code;
+    e.value = value;
+    ob[(*on)++] = e;
+}
+
+/* Give new touches their real starting point when the kernel left X or Y out. */
+static void fill_start(struct input_event *ob, int *on) {
+    int moved = 0;
+    for (int i = 0; i < g_slots; i++) {
+        Slot *st = &g_s[i];
+        if (!st->fresh) continue;
+        st->fresh = 0;
+        if (!st->active) continue;
+        if (!st->gotX && g_haveX[i]) {
+            st->gotX = 1;
+            st->downX = g_lastX[i];
+            put(ob, on, ABS_MT_SLOT, i);
+            put(ob, on, ABS_MT_POSITION_X, st->downX);
+            moved = 1;
+        }
+        if (!st->gotY && g_haveY[i]) {
+            st->gotY = 1;
+            st->downY = g_lastY[i];
+            put(ob, on, ABS_MT_SLOT, i);
+            put(ob, on, ABS_MT_POSITION_Y, st->downY);
+            moved = 1;
+        }
+    }
+    if (moved) put(ob, on, ABS_MT_SLOT, g_cur);
+}
+
 static int active_count(void) {
     int c = 0;
     for (int i = 0; i < g_slots; i++) c += g_s[i].active ? 1 : 0;
@@ -390,6 +433,7 @@ Java_com_touchboost_app_Native_loop(JNIEnv *env, jclass cls) {
                     on = 0;
                     continue;
                 }
+                if (e.code == SYN_REPORT) fill_start(ob, &on);
                 if (on < OUTCAP) ob[on++] = e;
                 if (e.code == SYN_REPORT) {
                     if (!flush(ob, &on)) bad = 1;
@@ -399,7 +443,8 @@ Java_com_touchboost_app_Native_loop(JNIEnv *env, jclass cls) {
             if (skip) continue;
 
             if (e.type == EV_ABS) {
-                Slot *st = &g_s[g_cur < MAXSLOT ? g_cur : 0];
+                int idx = g_cur < MAXSLOT ? g_cur : 0;
+                Slot *st = &g_s[idx];
                 switch (e.code) {
                     case ABS_MT_SLOT:
                         if (e.value >= 0 && e.value < MAXSLOT) g_cur = e.value;
@@ -409,12 +454,15 @@ Java_com_touchboost_app_Native_loop(JNIEnv *env, jclass cls) {
                             st->active = 1;
                             st->gotX = 0;
                             st->gotY = 0;
+                            st->fresh = 1;
                             st->scale = atomic_load(&g_scale);
                         } else {
                             st->active = 0;
                         }
                         break;
                     case ABS_MT_POSITION_X:
+                        g_lastX[idx] = e.value;
+                        g_haveX[idx] = 1;
                         if (!st->gotX) {
                             st->gotX = 1;
                             st->downX = e.value;
@@ -427,6 +475,8 @@ Java_com_touchboost_app_Native_loop(JNIEnv *env, jclass cls) {
                         }
                         break;
                     case ABS_MT_POSITION_Y:
+                        g_lastY[idx] = e.value;
+                        g_haveY[idx] = 1;
                         if (!st->gotY) {
                             st->gotY = 1;
                             st->downY = e.value;
