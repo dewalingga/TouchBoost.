@@ -4,14 +4,15 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.IBinder
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import rikka.shizuku.Shizuku
 
@@ -24,9 +25,16 @@ class MainActivity : Activity() {
     private var nativeReady = false
 
     private lateinit var tvStatus: TextView
-    private lateinit var tvSens: TextView
     private lateinit var tvLog: TextView
-    private lateinit var seek: SeekBar
+
+    private val levels = listOf("LOW" to 130, "MED" to 160, "HIGH" to 230, "EXTREME" to 300)
+    private val levelButtons = mutableListOf<Button>()
+    private var percent = 130
+
+    private val bgColor = Color.parseColor("#0B1220")
+    private val cardColor = Color.parseColor("#172033")
+    private val accent = Color.parseColor("#22D3EE")
+    private val textColor = Color.parseColor("#E2E8F0")
 
     private val prefs by lazy { getSharedPreferences("tb", MODE_PRIVATE) }
 
@@ -65,67 +73,104 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
+
+        val saved = prefs.getInt("sens", 130)
+        percent = if (levels.any { it.second == saved }) saved else 130
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(24), dp(16), dp(16))
+            setPadding(dp(16), dp(32), dp(16), dp(16))
         }
 
         root.addView(TextView(this).apply {
             text = "TouchBoost"
             textSize = 24f
-            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(accent)
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
         })
 
-        tvStatus = TextView(this).apply { textSize = 15f; setPadding(0, dp(8), 0, dp(8)) }
-        root.addView(tvStatus)
-
-        root.addView(button("1. Connect to Shizuku") { connect() })
-        root.addView(button("2. Run compatibility check") { runCheck() })
-
-        tvSens = TextView(this).apply { textSize = 16f; setPadding(0, dp(16), 0, 0) }
-        root.addView(tvSens)
-        seek = SeekBar(this).apply {
-            max = 250 // 50%..300%
-            progress = prefs.getInt("sens", 130) - 50
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
-                    updateSensLabel()
-                    if (fromUser) prefs.edit().putInt("sens", p + 50).apply()
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar) {}
-                override fun onStopTrackingTouch(sb: SeekBar) {
-                    val s = svc ?: return
-                    val v = scale1000()
-                    bg { s.setScale(v) }
-                }
-            })
+        tvStatus = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textColor)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(cardColor)
         }
-        root.addView(seek)
-        updateSensLabel()
+        root.addView(tvStatus, spaced())
 
-        root.addView(button("Test for 20 seconds (auto-stops)") { startEngine(20) })
-        root.addView(button("Start") { startEngine(0) })
-        root.addView(button("Stop") { stopEngine() })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((name, value) in levels) {
+            val b = button("$name\n$value%") { selectLevel(value) }
+            b.textSize = 12f
+            b.setPadding(0, 0, 0, 0)
+            levelButtons.add(b)
+            row.addView(b, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        root.addView(row, spaced())
+        paintLevels()
+
+        val activate = button("ACTIVATE") { startEngine(0) }
+        activate.background = rounded(accent)
+        activate.setTextColor(bgColor)
+        activate.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        root.addView(activate, spaced(dp(56)))
+
+        val stop = button("STOP") { stopEngine() }
+        stop.background = rounded(Color.parseColor("#7F1D1D"))
+        stop.setTextColor(Color.WHITE)
+        root.addView(stop, spaced(dp(52)))
 
         tvLog = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
-            setPadding(0, dp(16), 0, 0)
+            setTextColor(textColor)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            minHeight = dp(180)
+            background = rounded(Color.BLACK)
             setTextIsSelectable(true)
         }
-        root.addView(tvLog)
+        root.addView(tvLog, spaced())
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(bgColor)
+            isFillViewport = true
+            addView(root)
+        })
 
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         Shizuku.addBinderDeadListener(binderDead)
         Shizuku.addRequestPermissionResultListener(permissionResult)
 
-        log("Steps: start Shizuku, tap 1, then 2. If the check passes, tap 'Test for 20 seconds', switch to a game and try your swipes.")
+        log("Pilih level, lalu tekan ACTIVATE.")
         refresh()
     }
+
+    private fun selectLevel(value: Int) {
+        percent = value
+        prefs.edit().putInt("sens", value).apply()
+        paintLevels()
+        log("Level: $value%")
+        val s = svc ?: return
+        if (nativeReady) bg { s.setScale(value * 10) }
+    }
+
+    private fun paintLevels() {
+        levelButtons.forEachIndexed { i, b ->
+            val on = levels[i].second == percent
+            b.background = rounded(if (on) accent else cardColor)
+            b.setTextColor(if (on) bgColor else textColor)
+        }
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(12).toFloat()
+    }
+
+    private fun spaced(height: Int = ViewGroup.LayoutParams.WRAP_CONTENT) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height).apply { topMargin = dp(14) }
 
     override fun onDestroy() {
         Shizuku.removeBinderReceivedListener(binderReceived)
@@ -173,39 +218,19 @@ class MainActivity : Activity() {
 
     // ----------------------------------------------------------------- actions
 
-    private fun runCheck() {
-        val s = svc ?: return log("Connect to Shizuku first (button 1).")
-        if (!nativeReady) return log("Engine is not loaded yet. Wait a moment, or see the 'Engine:' line above.")
-        bg {
-            val raw = s.probe(true)
-            val dev = pickDevice(raw)
-            val sb = StringBuilder("--- Check ---\n")
-            for (line in raw.lines().filter { it.isNotBlank() }) {
-                val f = line.split("|")
-                sb.append(
-                    when {
-                        f[0] == "grab" -> "Take over touchscreen: ${f.getOrNull(1)}"
-                        f[0] == "uinput" -> "Virtual touchscreen (uinput): ${f.getOrNull(1)}"
-                        f[0] == "error" -> "Error: ${f.getOrNull(1)}"
-                        f.size >= 7 && f[2] == "1" -> "Touch device: ${f[0]} \"${f[1]}\" ${f[5]}x${f[6]} slots=${f[4]} direct=${f[3]}"
-                        else -> "Other: ${f[0]}"
-                    }
-                ).append('\n')
-            }
-            val ok = dev != null && raw.contains("grab|ok") && raw.contains("uinput|ok")
-            sb.append(if (ok) "RESULT: PASS. Your phone should work." else "RESULT: FAIL. Copy this text and send it to Claude.")
-            log(sb.toString())
-        }
-    }
-
     private fun startEngine(autoStop: Int) {
-        val s = svc ?: return log("Connect to Shizuku first (button 1).")
-        if (!nativeReady) return log("Engine is not loaded yet.")
+        val s = svc
+        if (s == null) {
+            log("Menghubungkan ke Shizuku, tekan ACTIVATE lagi setelah siap.")
+            connect()
+            return
+        }
+        if (!nativeReady) return log("Engine belum siap, tunggu sebentar.")
         val v = scale1000()
         bg {
             val dev = pickDevice(s.probe(false))
             if (dev == null) {
-                log("No touchscreen found. Run the check (button 2).")
+                log("Layar sentuh tidak ditemukan.")
                 return@bg
             }
             val err = s.start(dev, v, autoStop)
@@ -242,11 +267,7 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun scale1000(): Int = (seek.progress + 50) * 10
-
-    private fun updateSensLabel() {
-        tvSens.text = "Sensitivity: ${seek.progress + 50}%  (100% = normal)"
-    }
+    private fun scale1000(): Int = percent * 10
 
     private fun refresh() {
         val shizuku = try {
