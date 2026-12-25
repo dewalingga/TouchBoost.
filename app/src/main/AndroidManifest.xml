@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="TouchBoost"
+        android:label="EwoTouch"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <provider
